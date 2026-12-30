@@ -19,6 +19,20 @@ from ..utils.deep_merge import deep_merge
 from ..utils.mask import mask_headers
 from .pool import ProviderPool
 
+# Transcription formats whose OpenAI answer is plain text, and the types it arrives with.
+_TEXT_FORMATS = frozenset({"text", "srt", "vtt"})
+_TEXT_CONTENT_TYPES = frozenset({"text/plain", "text/vtt", "application/x-subrip"})
+
+
+def _parse_body(response: httpx.Response, text_ok: bool) -> dict[str, Any] | str:
+    """The JSON body, or the text itself when text_ok and the upstream sent plain text."""
+    # WHY the content type decides, not the requested format: an upstream that
+    # ignores response_format answers a text request with JSON.
+    content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if text_ok and content_type in _TEXT_CONTENT_TYPES:
+        return response.text
+    return response.json()
+
 
 def _is_rate_limit_error(e: BaseException) -> bool:
     """429 detection for the retry loop in _request.
@@ -242,8 +256,9 @@ class Provider:
         timeout: httpx.Timeout = None,  # noqa: ASYNC109
         files: dict[str, Any] = None,
         data: dict[str, Any] = None,
-        request_id: str = "unknown"
-    ) -> dict[str, Any]:
+        request_id: str = "unknown",
+        text_ok: bool = False
+    ) -> dict[str, Any] | str:
         """Unified non-streaming HTTP request to provider APIs.
 
         Holds a per-provider concurrency slot across the whole call. The retry
@@ -254,6 +269,7 @@ class Provider:
         429-shaped errors are retried; everything else surfaces on the first
         attempt. extra_headers may add non-credential headers (e.g. Accept) but
         cannot overwrite Authorization — see INVARIANT above the class.
+        text_ok: see _send_once.
         """
         max_retries = self.settings.provider_max_retries
         async with self.pool.acquire_slot(request_id):
@@ -262,6 +278,7 @@ class Provider:
                     return await self._send_once(
                         method, path, request_body=request_body, extra_headers=extra_headers,
                         timeout=timeout, files=files, data=data, request_id=request_id,
+                        text_ok=text_ok,
                     )
                 except Exception as e:
                     if _is_rate_limit_error(e) and attempt < max_retries:
@@ -289,10 +306,12 @@ class Provider:
         timeout: httpx.Timeout = None,  # noqa: ASYNC109
         files: dict[str, Any] = None,
         data: dict[str, Any] = None,
-        request_id: str = "unknown"
-    ) -> dict[str, Any]:
+        request_id: str = "unknown",
+        text_ok: bool = False
+    ) -> dict[str, Any] | str:
         """One HTTP attempt: send, raise_for_status, parse the JSON response.
 
+        text_ok: a plain-text answer is returned as a str instead of being refused.
         HTTPStatusError: extracts error message from provider JSON response.
         PoolTimeout: maps to 503 (connection pool exhausted), like the stream path.
         RequestError: maps to a network error.
@@ -304,7 +323,7 @@ class Provider:
         try:
             response = await self._send(method, url, merged_headers, request_body, files, data, timeout)
             response.raise_for_status()
-            response_json = response.json()
+            body = _parse_body(response, text_ok)
         except json.JSONDecodeError as e:
             raise create_error(ErrorType.PROVIDER_INVALID_RESPONSE, original_exception=e,
                              error_details=f"Non-JSON response (status {response.status_code})",
@@ -321,9 +340,9 @@ class Provider:
             raise create_error(ErrorType.PROVIDER_NETWORK_ERROR, original_exception=e,
                              error_details=str(e), request_id=request_id, provider_name=self.provider_name) from e
 
-        self._log_provider_data(title="Provider Response", data=response_json,
+        self._log_provider_data(title="Provider Response", data=body,
                                 request_id=request_id, data_flow="from_provider")
-        return response_json
+        return body
 
     def _log_request_start(self, url: str, headers: dict[str, str], request_body: dict[str, Any],
                            files: dict[str, Any], data: dict[str, Any], request_id: str) -> None:
@@ -515,10 +534,10 @@ class Provider:
 
     async def transcriptions(self, request_body: dict[str, Any], provider_model_name: str,
                              model_config: ModelEntry, request_id: str = "unknown",
-                             extra_headers: dict[str, str] = None) -> dict[str, Any]:
+                             extra_headers: dict[str, str] = None) -> dict[str, Any] | str:
         """Send audio to an OpenAI-compatible /audio/transcriptions endpoint.
 
-        request_body shape:
+        Returns a str when a text/srt/vtt request got plain text. request_body shape:
 
             {"audio": {"filename": str, "content_type": str, "data": bytes},
              "params": {"language"?, "temperature"?, "response_format"?,
@@ -560,7 +579,8 @@ class Provider:
             data=form,
             extra_headers=extra_headers,
             timeout=transcription_timeout,
-            request_id=request_id
+            request_id=request_id,
+            text_ok=form["response_format"] in _TEXT_FORMATS
         )
 
     async def embeddings(self, request_body: dict[str, Any], provider_model_name: str,

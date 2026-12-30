@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -283,7 +283,7 @@ async def create_transcription(
     return_timestamps: bool | None = Form(False),
     auth_context: AuthContext = Depends(check_endpoint_access("/v1/audio/transcriptions"))
 ):
-    return await app.state.transcription_service.create_transcription(
+    result = await app.state.transcription_service.create_transcription(
         request=request,
         audio_file=audio_file,
         file=file,
@@ -294,6 +294,8 @@ async def create_transcription(
         language=language,
         return_timestamps=return_timestamps,
     )
+    # WHY: returned bare, a str (text, srt, vtt) would be JSON-encoded, quotes and all.
+    return PlainTextResponse(result) if isinstance(result, str) else result
 
 @app.get("/stat/")
 async def stat_dashboard(request: Request):
