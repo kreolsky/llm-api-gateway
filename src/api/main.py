@@ -281,6 +281,13 @@ async def create_transcription(
     temperature: float = Form(0.0),
     language: str | None = Form(None),
     return_timestamps: bool | None = Form(False),
+    # WHY not `list[str] | None`: the pinned FastAPI answers 422 to an optional list form field.
+    include_brackets: list[str] = Form([], alias="include[]"),
+    include: list[str] = Form([]),
+    # WHY str: the provider owns the check of the counts and its message.
+    num_speakers: str | None = Form(None),
+    min_speakers: str | None = Form(None),
+    max_speakers: str | None = Form(None),
     auth_context: AuthContext = Depends(check_endpoint_access("/v1/audio/transcriptions"))
 ):
     result = await app.state.transcription_service.create_transcription(
@@ -293,6 +300,11 @@ async def create_transcription(
         temperature=temperature,
         language=language,
         return_timestamps=return_timestamps,
+        include_brackets=include_brackets,
+        include=include,
+        num_speakers=num_speakers,
+        min_speakers=min_speakers,
+        max_speakers=max_speakers,
     )
     # WHY: returned bare, a str (text, srt, vtt) would be JSON-encoded, quotes and all.
     return PlainTextResponse(result) if isinstance(result, str) else result

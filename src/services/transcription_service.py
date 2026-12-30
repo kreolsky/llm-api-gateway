@@ -1,4 +1,5 @@
 """Audio transcription service with default model fallback."""
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import Request, UploadFile
@@ -41,6 +42,28 @@ def _provider_request_body(uploaded_file: UploadFile, audio_data: bytes,
     }
 
 
+def _request_params(include: list[str], speaker_counts: dict[str, str | None],
+                    **params: Any) -> dict[str, Any]:
+    """The form fields for the provider.
+
+    include and the counts (num_speakers, min_speakers, max_speakers) go on unchecked:
+    the provider checks them. One the client left out gets no key.
+    """
+    optional = {"include[]": include, **speaker_counts}
+    return params | {name: value for name, value in optional.items() if value}
+
+
+def _log_params(model_id: str | None, params: dict[str, Any], uploaded_file: UploadFile,
+                audio_data: bytes, request_id: str) -> None:
+    logger.debug_data(
+        title="Transcription Request Parameters",
+        data={"model_id": model_id, **params, "filename": uploaded_file.filename,
+              "content_type": uploaded_file.content_type,
+              "file_size": len(audio_data) if audio_data else 0},
+        request_id=request_id, component="transcription_service", data_flow="incoming",
+    )
+
+
 class TranscriptionService(BaseService):
     """
     Transcription service that handles audio transcription requests.
@@ -60,6 +83,9 @@ class TranscriptionService(BaseService):
         language: str | None = None,
         return_timestamps: bool = False,
         file: UploadFile | None = None,
+        include_brackets: Sequence[str] = (),
+        include: Sequence[str] = (),
+        **speaker_counts: str | None,
     ) -> Any:
         """Create a transcription from an audio file using the specified or default model."""
         ctx = request_context(request)
@@ -70,15 +96,10 @@ class TranscriptionService(BaseService):
         uploaded_file = _select_upload(audio_file, file, request_id, user_id)
         audio_data = await uploaded_file.read()
 
-        params = {"language": language, "temperature": temperature,
-                  "response_format": response_format, "return_timestamps": return_timestamps}
-        logger.debug_data(
-            title="Transcription Request Parameters",
-            data={"model_id": model_id, **params, "filename": uploaded_file.filename,
-                  "content_type": uploaded_file.content_type,
-                  "file_size": len(audio_data) if audio_data else 0},
-            request_id=request_id, component="transcription_service", data_flow="incoming",
-        )
+        params = _request_params([*include_brackets, *include], speaker_counts,
+                                 language=language, temperature=temperature,
+                                 response_format=response_format, return_timestamps=return_timestamps)
+        _log_params(model_id, params, uploaded_file, audio_data, request_id)
         model_id = model_id or self._default_model(user_id)
 
         # Transcriptions carry no usage block: tokens stay 0 and has_usage

@@ -540,8 +540,8 @@ class Provider:
         Returns a str when a text/srt/vtt request got plain text. request_body shape:
 
             {"audio": {"filename": str, "content_type": str, "data": bytes},
-             "params": {"language"?, "temperature"?, "response_format"?,
-                         "return_timestamps"?, "prompt"?}}
+             "params": {"language"?, "temperature"?, "response_format"?, "return_timestamps"?, "prompt"?,
+                         "include[]"? (list[str]), "num_speakers"?, "min_speakers"?, "max_speakers"?}}
 
         Uses provider's own credentials from self.headers (set in __init__).
         extra_headers (client identity) ride along; the multipart Content-Type

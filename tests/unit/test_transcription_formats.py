@@ -1,16 +1,18 @@
-"""Plain-text transcription formats (text, srt, vtt) from the provider to the client."""
+"""Transcription multipart: plain-text answers (text, srt, vtt) to the client, form fields to the provider."""
 
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 
 from src.api import main
 from src.core.config_manager import Settings
-from src.core.config_schema import ModelEntry, ProviderEntry
+from src.core.config_schema import ModelEntry, ProviderEntry, parse_config
 from src.providers.base import Provider
+from src.services.transcription_service import TranscriptionService
 
 SRT = "1\n00:00:00,000 --> 00:00:01,200\nПривет.\n\n"
 
@@ -75,3 +77,59 @@ class TestRoute:
 
         service.create_transcription = AsyncMock(return_value={"text": "ok"})
         assert await main.create_transcription(**call) == {"text": "ok"}
+
+
+async def _forwarded_fields(monkeypatch, fields: dict) -> list[tuple[str, str]]:
+    """Post `fields` with a file to the real route; returns the form fields the provider received."""
+    sent = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        sent.append(request.read().decode())
+        return httpx.Response(200, json={"text": "ok"})
+
+    config_manager = MagicMock(settings=Settings())
+    config_manager.get_config.return_value = parse_config({
+        "models": {"stt/m": {"provider": "stt", "provider_model_name": "m"}},
+        "providers": {"stt": {"type": "openai", "base_url": "http://stt/v1"}},
+        "user_keys": {"proj": {"api_key": "k", "allowed_models": ["stt/m"]}},
+    })
+    provider = Provider(ProviderEntry(type="openai", base_url="http://stt/v1"), Settings(), "stt")
+    service = TranscriptionService(config_manager, MagicMock(get=MagicMock(return_value=provider)))
+    monkeypatch.setattr(main.app.state, "transcription_service", service, raising=False)
+    # WHY: the real routes without the middleware, which would write a usage row.
+    app = FastAPI()
+    app.include_router(main.app.router)
+    app.state.config_manager = config_manager
+
+    async with (httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as provider.pool.client,
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client):
+        response = await client.post("/v1/audio/transcriptions", headers={"authorization": "Bearer k"},
+                                     data={"model": "stt/m", **fields}, files={"file": ("a.wav", b"x", "audio/wav")})
+    assert response.status_code == 200, response.text
+    return re.findall(r'name="([^"]+)"\r\n\r\n(.*?)\r\n--', sent[0], re.DOTALL)
+
+
+class TestForwardedFields:
+
+    BASE = [("temperature", "0.0"), ("response_format", "json"), ("model", "m")]
+
+    @pytest.mark.asyncio
+    async def test_fields_the_client_left_out_are_not_sent(self, monkeypatch):
+        assert await _forwarded_fields(monkeypatch, {}) == self.BASE
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("fields", "forwarded"), [
+        ({"include[]": "emotion"}, [("include[]", "emotion")]),
+        ({"include[]": ["emotion", "logprobs"]}, [("include[]", "emotion"), ("include[]", "logprobs")]),
+        ({"include": "emotion"}, [("include[]", "emotion")]),
+        ({"include[]": "logprobs", "include": "emotion"}, [("include[]", "logprobs"), ("include[]", "emotion")]),
+        ({"num_speakers": "2"}, [("num_speakers", "2")]),
+        ({"min_speakers": "2"}, [("min_speakers", "2")]),
+        ({"max_speakers": "4"}, [("max_speakers", "4")]),
+        ({"num_speakers": "0"}, [("num_speakers", "0")]),
+        ({"num_speakers": "two"}, [("num_speakers", "two")]),
+    ])
+    async def test_client_fields_are_sent_as_given(self, monkeypatch, fields, forwarded):
+        """The provider checks the values, so a bad one goes through too."""
+        received = await _forwarded_fields(monkeypatch, fields)
+        assert sorted(received) == sorted(self.BASE + forwarded)
