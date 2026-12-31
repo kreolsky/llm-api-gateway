@@ -111,6 +111,7 @@ Any OpenAI SDK or OpenAI-compatible harness works — point it at the gateway:
 - **Errors.** Every error has one shape: `{"error": {"code", "message", "metadata"}}` (OpenRouter-compatible); provider errors add `metadata.provider_name` and `metadata.raw`. The exception is `/v1/messages`, below.
 - **Anthropic SDK clients.** Point the SDK's base URL at `http://<host>:8777` (the SDK appends `/v1/messages`) and pass the gateway key as its API key. The gateway checks the key and model access, rewrites only `model` to the provider's name, and forwards the body and SSE stream byte-for-byte; `anthropic-version` / `anthropic-beta` are forwarded (default `anthropic-version: 2023-06-01`). Gateway-made errors are Anthropic-shaped — `{"type": "error", "error": {"type", "message"}}`, and a mid-stream failure is an `event: error` frame. Calling a model over the other protocol's endpoint is a 400 `wrong_api`. The model's `reasoning_effort` policy is advertised in `/v1/capabilities` but not enforced on this path.
 - **Other endpoints.** `POST /v1/embeddings`, `POST /v1/rerank`, and `POST /v1/audio/transcriptions` (multipart; `model` is optional and falls back to `DEFAULT_STT_MODEL`).
+- **Speakers and emotion in transcriptions.** `include[]` (or `include`), `num_speakers`, `min_speakers` and `max_speakers` are forwarded to the provider unchecked: which values are valid, and which models support them, is up to the provider.
 
 ## How It Works
 
